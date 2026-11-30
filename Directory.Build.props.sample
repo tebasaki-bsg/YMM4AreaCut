@@ -1,0 +1,8 @@
+<Project>
+  <!-- このファイルを Directory.Build.props という名前でコピーし、自分の YMM4 のフォルダを書いてください。
+       Directory.Build.props は各自の設定なので、git には入れません（.gitignore で除外）。 -->
+  <PropertyGroup>
+    <!-- YMM4 のフォルダ（YukkuriMovieMaker.exe があるところ）。末尾の \ を忘れないこと -->
+    <YMM4DirPath>C:\YMM4\</YMM4DirPath>
+  </PropertyGroup>
+</Project>

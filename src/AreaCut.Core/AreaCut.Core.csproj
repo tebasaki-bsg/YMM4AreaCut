@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>AreaCut.Core</RootNamespace>
+    <!-- 本体（YMM4AreaCut）はこのソースを Compile Include で取り込み、配布する DLL を1つにする -->
+  </PropertyGroup>
+
+</Project>

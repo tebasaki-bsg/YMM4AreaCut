@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
+    <UseWPF>false</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>YMM4AreaCut</AssemblyName>
+    <RootNamespace>YMM4AreaCut</RootNamespace>
+    <Version>0.1.0</Version>
+    <Authors>Tebasaki</Authors>
+    <Copyright>Copyright (c) 2026 Tebasaki</Copyright>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=YMM4AreaCut</PathMap>
+    <NoWarn>$(NoWarn);CA1416;CS8618</NoWarn>
+    <!-- YMM4 のフォルダ（末尾の \ を忘れない）は、Directory.Build.props（Directory.Build.props.sample をコピー）か
+         dotnet build の -p:YMM4DirPath=... で指定する -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../AreaCut.Core/*.cs" Link="Core/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="$(YMM4DirPath)YukkuriMovieMaker.Plugin.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)YukkuriMovieMaker.Controls.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)Vortice.Direct2D1.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)Vortice.DirectX.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)Vortice.DXGI.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)Vortice.Mathematics.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)SharpGen.Runtime.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)SharpGen.Runtime.COM.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)Newtonsoft.Json.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)PresentationCore.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)PresentationFramework.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)WindowsBase.dll"><Private>false</Private></Reference>
+    <Reference Include="$(YMM4DirPath)System.Xaml.dll"><Private>false</Private></Reference>
+  </ItemGroup>
+  <Target Name="CheckYMM4DirPath" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(YMM4DirPath)' == '' or !Exists('$(YMM4DirPath)YukkuriMovieMaker.Plugin.dll')"
+           Text="YMM4 のフォルダが見つかりません（YMM4DirPath='$(YMM4DirPath)'）。Directory.Build.props.sample を Directory.Build.props にコピーして YMM4 のフォルダを書くか、-p:YMM4DirPath=&quot;C:\YMM4\&quot; を付けてください（末尾の \ を忘れずに）。" />
+  </Target>
+  <!-- 参照パックの WindowsBase（型転送用）は YMM4 の WindowsBase とぶつかるので外す -->
+  <Target Name="RemoveRefPackWindowsBase" AfterTargets="ResolveTargetingPackAssets">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'WindowsBase' and '%(Reference.FrameworkReferenceName)' != ''" />
+    </ItemGroup>
+  </Target>
+</Project>

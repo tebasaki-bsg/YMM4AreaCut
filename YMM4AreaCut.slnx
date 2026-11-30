@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AreaCut.Core/AreaCut.Core.csproj" />
+    <Project Path="src/YMM4AreaCut/YMM4AreaCut.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AreaCut.Tests/AreaCut.Tests.csproj" />
+  </Folder>
+</Solution>
