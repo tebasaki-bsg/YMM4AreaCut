@@ -9,6 +9,7 @@
 
 製作者：Tebasaki
 配布場所：https://github.com/tebasaki-bsg/YMM4AreaCut/releases
+作品ID（ニコニコの親作品登録）：nc519032
 
 ## 概要
 
@@ -110,6 +111,9 @@ X：[@TebaTech_bsg](https://x.com/TebaTech_bsg)
 報告していただくときは、YMM4 のログ（`YMM4のフォルダ\user\log`）のうち「領域切り抜き：」で始まる行と、再現する手順を添えていただけると助かります。
 
 ## アップデート内容
+
+v1.0.0  
+公開版。ニコニコの親作品登録用の作品ID（nc519032）を付けた。使用素材一覧と親作品一覧に、作者名と作品IDが出るようになった
 
 v0.1.0  
 最初の版（公開前の試作）

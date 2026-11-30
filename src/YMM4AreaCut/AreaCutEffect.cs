@@ -34,7 +34,7 @@ public enum AreaBlurPlacement
 }
 
 /// <summary>領域切り抜き（映像エフェクト）。</summary>
-[PluginDetails(AuthorName = "Tebasaki")]
+[PluginDetails(AuthorName = "Tebasaki", ContentId = "nc519032")]
 [VideoEffect("領域切り抜き", new[] { "加工" }, new[] { "切り抜き", "消す", "マスク", "領域", "多角形", "折れ線", "mask", "cut" }, isEffectItemSupported: false, isAviUtlSupported: false)]
 public sealed class AreaCutEffect : VideoEffectBase
 {

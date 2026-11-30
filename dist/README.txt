@@ -1,7 +1,8 @@
-﻿領域切り抜き（YMM4AreaCut）v0.1.0
+﻿領域切り抜き（YMM4AreaCut）v1.0.0
 
 製作者：Tebasaki
 配布場所：https://github.com/tebasaki-bsg/YMM4AreaCut/releases
+作品ID（ニコニコの親作品登録）：nc519032
 
 ■ 概要
 ゆっくりMovieMaker4（YMM4）の映像エフェクトに「領域切り抜き」を追加するプラグインです。
@@ -73,5 +74,8 @@ YMM4 のログ（YMM4のフォルダ\user\log）のうち「領域切り抜き�
 MIT License（同梱の LICENSE.txt）。第三者のソフトウェア・資料については THIRD-PARTY-NOTICES.txt をご覧ください。
 
 ■ 更新履歴
+v1.0.0
+公開版。ニコニコの親作品登録用の作品ID（nc519032）を付けました。使用素材一覧と親作品一覧に、作者名と作品IDが出ます。
+
 v0.1.0
 最初の版（公開前の試作）

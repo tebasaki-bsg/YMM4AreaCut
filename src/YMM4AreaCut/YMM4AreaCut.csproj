@@ -10,7 +10,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>YMM4AreaCut</AssemblyName>
     <RootNamespace>YMM4AreaCut</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>1.0.0</Version>
     <Authors>Tebasaki</Authors>
     <Copyright>Copyright (c) 2026 Tebasaki</Copyright>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
