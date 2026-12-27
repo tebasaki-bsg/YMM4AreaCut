@@ -1,0 +1,8 @@
+<Project>
+  <!-- 全プロジェクト共通の設定。.NET の版はここ1か所で変える（YMM4 が使う .NET の版に合わせる）。
+       YMM4 v4.58.0.0 から .NET 11。v4.57.0.1 以前（.NET 10）向けにビルドするときは 10.0 にする
+       （一時的になら dotnet build に -p:AreaCutDotNetVersion=10.0 を付けてもよい）。 -->
+  <PropertyGroup>
+    <AreaCutDotNetVersion Condition="'$(AreaCutDotNetVersion)' == ''">11.0</AreaCutDotNetVersion>
+  </PropertyGroup>
+</Project>

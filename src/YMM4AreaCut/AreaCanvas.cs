@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Windows;
 using System.Windows.Input;
@@ -35,10 +36,11 @@ internal sealed class AreaCanvas : FrameworkElement
     static readonly Pen WhitePen = Frozen(new Pen(Brushes.White, 1.5));
     static readonly Pen HaloPen = Frozen(new Pen(new SolidColorBrush(Color.FromArgb(128, 0, 0, 0)), 3.5));
     static readonly Pen RedRingPen = Frozen(new Pen(new SolidColorBrush(RedColor), 2));
+    static readonly Brush SelectedBrush = Frozen(new SolidColorBrush(Color.FromRgb(56, 189, 248))); // 「領域の選択」で選んだ領域の線（水色）
 
     static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
 
-    enum HitKind { None, Point, Line }
+    enum HitKind { None, Point, Line, Region }
 
     readonly record struct Hit(HitKind Kind, AreaRegion? Region, AreaPoint? Point, LineHit Line);
 
@@ -60,6 +62,11 @@ internal sealed class AreaCanvas : FrameworkElement
 
     double zoom = 1, offsetX, offsetY;
     bool resetPending = true;
+
+    // 選んだ領域のドラッグ（「領域の選択」）
+    List<(AreaPoint Point, Pt Original)>? regionDrag;
+    Pt regionDragFrom;
+    AreaRegion? collapseTo;   // 動かさずに離したら、この領域だけの選択にする
 
     // ドラッグ（左ボタン）
     AreaPoint? dragPoint;
@@ -134,6 +141,7 @@ internal sealed class AreaCanvas : FrameworkElement
     {
         if (host.Drawer == null) drawCursor = null;
         Cursor = host.Drawer == null ? null : Cursors.Cross;
+        if (regionDrag != null && !host.IsSelectMode) EndDrag();
         ClearHover();
         Refresh();
     }
@@ -316,11 +324,21 @@ internal sealed class AreaCanvas : FrameworkElement
                 dc.DrawGeometry(EraseBrush, null, erase);
                 dc.Pop();
             }
-            var sel = host.Drawer == null ? host.Selection : null;
-            // 選んだ領域を最後に（上に）描く
-            foreach (var r in eff.Regions) if (sel == null || !ReferenceEquals(r, sel.Value.Region)) DrawRegion(dc, v, r, false);
-            if (sel is { } s && eff.Regions.Contains(s.Region)) DrawRegion(dc, v, s.Region, true);
-            DrawInsertGhost(dc, v);
+            if (host.IsSelectMode)
+            {
+                // 「領域の選択」：選んだ領域は水色の太線で、上に描く
+                var chosen = host.SelectedRegions;
+                foreach (var r in eff.Regions) if (!chosen.Contains(r)) DrawRegion(dc, v, r, false);
+                foreach (var r in eff.Regions) if (chosen.Contains(r)) DrawRegion(dc, v, r, true);
+            }
+            else
+            {
+                var sel = host.Drawer == null ? host.Selection : null;
+                // 選んだ領域を最後に（上に）描く
+                foreach (var r in eff.Regions) if (sel == null || !ReferenceEquals(r, sel.Value.Region)) DrawRegion(dc, v, r, false);
+                if (sel is { } s && eff.Regions.Contains(s.Region)) DrawRegion(dc, v, s.Region, true);
+                DrawInsertGhost(dc, v);
+            }
         }
 
         DrawDrawing(dc, v);
@@ -344,19 +362,20 @@ internal sealed class AreaCanvas : FrameworkElement
                 ctx.PolyLineTo(rest, true, true);
             }
             g.Freeze();
-            bool active = selected || host.Selection == null || host.Drawer != null;
-            bool hovered = hover.Kind == HitKind.Line && ReferenceEquals(hover.Region, r);
+            bool selecting = host.IsSelectMode;
+            bool active = selecting || selected || host.Selection == null || host.Drawer != null;
+            bool hovered = (hover.Kind == HitKind.Line || hover.Kind == HitKind.Region) && ReferenceEquals(hover.Region, r);
             if (!active) dc.PushOpacity(InactiveLineOpacity);
-            double t = hovered ? 3 : 2;
+            double t = selecting && selected ? 4 : hovered ? 3 : 2;
             dc.DrawGeometry(null, new Pen(Brushes.White, t + 2) { LineJoin = PenLineJoin.Round }, g);
-            dc.DrawGeometry(null, new Pen(RedBrush, t) { LineJoin = PenLineJoin.Round }, g);
+            dc.DrawGeometry(null, new Pen(selecting && selected ? SelectedBrush : RedBrush, t) { LineJoin = PenLineJoin.Round }, g);
             if (!active) dc.Pop();
         }
         foreach (var p in pts)
         {
             bool hov = hover.Kind == HitKind.Point && ReferenceEquals(hover.Point, p);
-            bool isSel = selected && host.Selection is { } s && ReferenceEquals(s.Point, p);
-            DrawPoint(dc, v.ToDisplay(p.X, p.Y), RedBrush, hov || ReferenceEquals(dragPoint, p), isSel);
+            bool isSel = selected && !host.IsSelectMode && host.Selection is { } s && ReferenceEquals(s.Point, p);
+            DrawPoint(dc, v.ToDisplay(p.X, p.Y), host.IsSelectMode && selected ? SelectedBrush : RedBrush, hov || ReferenceEquals(dragPoint, p), isSel);
         }
         if (dim) dc.Pop();
     }
@@ -442,14 +461,20 @@ internal sealed class AreaCanvas : FrameworkElement
         return order;
     }
 
-    /// <summary>点 ＞ 線（仕様書 7.2）。点の半径は画面で 10px、線は 6px。</summary>
+    /// <summary>点 ＞ 線（仕様書 7.2）。点の半径は画面で 10px、線は 6px。「領域の選択」では領域（内側か線の近く。上にある＝後に作ったもの）。</summary>
     Hit HitTest(Point d, View v)
     {
         var eff = host.AreaEffect;
         if (eff == null || host.Drawer != null) return default;
-        var order = HitOrder(eff);
         var local = v.ToLocal(d);
         var lp = new Pt(local.X, local.Y);
+        if (host.IsSelectMode)
+        {
+            var rings = eff.Regions.Select(r => (IReadOnlyList<Pt>)r.ToCore()).ToList();
+            int idx = RegionSelection.HitRegion(rings, lp, EditRules.LineHitToleranceScreen / v.Scale);
+            return idx >= 0 ? new Hit(HitKind.Region, eff.Regions[idx], null, default) : default;
+        }
+        var order = HitOrder(eff);
 
         foreach (var r in order)
         {
@@ -470,12 +495,13 @@ internal sealed class AreaCanvas : FrameworkElement
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         base.OnPreviewKeyDown(e);
-        // キャンバスにフォーカスがあるときだけ受ける。Delete キーは YMM4 本体が先に受けてアイテムを消すので使わない
+        // キャンバスにフォーカスがあるときだけ受ける。Delete・Ctrl+D は AreaEditor がキャンバスに割り当てている（YMM4 の割り当てより先に使われる）
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
-            if (dragPoint != null || panning) return;
+            if (dragPoint != null || regionDrag != null || panning) return;
             if (host.Drawer != null) host.CancelDrawing();
+            else if (host.IsSelectMode) host.SetSelectedRegions(Array.Empty<AreaRegion>());
             else host.Select(null);
         }
     }
@@ -486,10 +512,16 @@ internal sealed class AreaCanvas : FrameworkElement
     {
         base.OnMouseLeftButtonDown(e);
         e.Handled = true;
-        if (panning || dragPoint != null) return;
+        if (panning || dragPoint != null || regionDrag != null) return;
         Focus();
         if (GetView() is not View v || host.AreaEffect == null) return;
         var pos = e.GetPosition(this);
+
+        if (host.IsSelectMode)
+        {
+            PressSelect(pos, v, (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
+            return;
+        }
 
         if (host.Drawer != null)
         {
@@ -532,6 +564,28 @@ internal sealed class AreaCanvas : FrameworkElement
         Refresh();
     }
 
+    /// <summary>「領域の選択」で左ボタンを押した（選択の変え方は RegionSelection.Press。動かせるのは選んでいる領域だけ）。</summary>
+    void PressSelect(Point pos, View v, bool shift)
+    {
+        var eff = host.AreaEffect!;
+        var hit = HitTest(pos, v);
+        ClearHover();
+        int hitIndex = hit.Kind == HitKind.Region ? eff.Regions.IndexOf(hit.Region!) : -1;
+        var current = host.SelectedRegions.Select(r => eff.Regions.IndexOf(r)).Where(i => i >= 0).ToList();
+        var press = RegionSelection.Press(current, hitIndex, shift);
+        host.SetSelectedRegions(press.Selection.Select(i => eff.Regions[i]));
+        if (!press.CanDrag) return;
+        regionDrag = host.SelectedRegions.SelectMany(r => r.Points).Select(p => (p, new Pt(p.X, p.Y))).ToList();
+        var local = v.ToLocal(pos);
+        regionDragFrom = new Pt(local.X, local.Y);
+        collapseTo = press.CollapseOnRelease ? hit.Region : null;
+        dragStart = pos;
+        dragMoved = false;
+        dragEditOpen = false;
+        CaptureMouse();
+        Refresh();
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
@@ -549,6 +603,30 @@ internal sealed class AreaCanvas : FrameworkElement
             return;
         }
         if (GetView() is not View v) return;
+        if (regionDrag != null)
+        {
+            if (!dragMoved)
+            {
+                if ((pos - dragStart).Length < DragThreshold) return;
+                dragMoved = true;
+                frozenContent = v.RawContent;
+                host.RaiseBeginEdit();
+                dragEditOpen = true;
+            }
+            try
+            {
+                var local = v.ToLocal(pos);
+                var now = new Pt(local.X, local.Y);
+                foreach (var (p, orig) in regionDrag)
+                {
+                    var m = RegionSelection.Moved(orig, regionDragFrom, now);
+                    if (p.X != m.X) p.X = m.X;
+                    if (p.Y != m.Y) p.Y = m.Y;
+                }
+            }
+            catch (Exception ex) { AreaCutLog.Error("領域の移動に失敗しました", ex); }
+            return;
+        }
         if (dragPoint != null)
         {
             if (!dragMoved)
@@ -578,9 +656,43 @@ internal sealed class AreaCanvas : FrameworkElement
         UpdateHover(pos, v);
     }
 
+    /// <summary>
+    /// YMM4 は、ウィンドウの PreviewMouseUp で、テキスト欄など以外からフォーカスを取り上げてウィンドウの中身に移す
+    /// （CommandBindingHelperBehavior.Window_PreviewMouseUp → FocusHelper.FocusWindowContent。v4.58.0.0 の IL で確認）。
+    /// そのままだとキャンバスに割り当てた Delete・Ctrl+D が効かず、YMM4 のアイテムの削除などに回るので、
+    /// ボタンを離したとき（ウィンドウの処理の後）にフォーカスを取り戻す。
+    /// </summary>
+    protected override void OnPreviewMouseUp(MouseButtonEventArgs e)
+    {
+        base.OnPreviewMouseUp(e);
+        KeepFocus();
+    }
+
+    /// <summary>キャンバスにフォーカスを戻す（キャンバスの上で操作した直後だけ）。</summary>
+    internal void KeepFocus()
+    {
+        if (!IsVisible || !IsEnabled) return;
+        Focus();
+        // YMM4 が後回しでフォーカスを移す場合に備えて、もう一度
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (IsVisible && IsEnabled && (IsMouseOver || IsMouseCaptured) && !IsKeyboardFocused) Focus();
+        });
+    }
+
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
+        if (regionDrag != null)
+        {
+            e.Handled = true;
+            bool moved = dragMoved;
+            var only = collapseTo;
+            ReleaseMouseCapture();
+            EndDrag();
+            if (!moved && only != null) host.SetSelectedRegions(new[] { only });
+            return;
+        }
         if (dragPoint != null)
         {
             e.Handled = true;
@@ -598,9 +710,11 @@ internal sealed class AreaCanvas : FrameworkElement
 
     void EndDrag()
     {
-        if (dragPoint == null) return;
+        if (dragPoint == null && regionDrag == null) return;
         bool open = dragEditOpen;
         dragPoint = null;
+        regionDrag = null;
+        collapseTo = null;
         dragEditOpen = false;
         dragMoved = false;
         frozenContent = null;
@@ -612,9 +726,10 @@ internal sealed class AreaCanvas : FrameworkElement
     {
         base.OnMouseRightButtonDown(e);
         e.Handled = true;
-        if (dragPoint != null || panning) return;
+        if (dragPoint != null || regionDrag != null || panning) return;
         Focus();
         if (host.Drawer != null) { host.CancelDrawing(); return; }
+        if (host.IsSelectMode) return;
         if (GetView() is not View v) return;
         var hit = HitTest(e.GetPosition(this), v);
         ClearHover();
@@ -624,7 +739,7 @@ internal sealed class AreaCanvas : FrameworkElement
     protected override void OnMouseDown(MouseButtonEventArgs e)
     {
         base.OnMouseDown(e);
-        if (e.ChangedButton != MouseButton.Middle || dragPoint != null) return;
+        if (e.ChangedButton != MouseButton.Middle || dragPoint != null || regionDrag != null) return;
         panning = true;
         panMoved = false;
         panLast = e.GetPosition(this);
@@ -668,13 +783,19 @@ internal sealed class AreaCanvas : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (dragPoint == null) ClearHover();
+        if (dragPoint == null && regionDrag == null) ClearHover();
         if (host.Drawer != null && drawCursor != null) { drawCursor = null; InvalidateVisual(); }
     }
 
     void UpdateHover(Point pos, View v)
     {
         var hit = HitTest(pos, v);
+        // 「領域の選択」：選んでいる領域の上では移動のカーソル（ドラッグで動かせる）
+        if (host.Drawer == null)
+        {
+            var want = host.IsSelectMode && hit.Kind == HitKind.Region && host.SelectedRegions.Contains(hit.Region!) ? Cursors.SizeAll : null;
+            if (!ReferenceEquals(Cursor, want)) Cursor = want;
+        }
         if (hit.Kind == hover.Kind && ReferenceEquals(hit.Region, hover.Region) && ReferenceEquals(hit.Point, hover.Point)
             && (hit.Kind != HitKind.Line || (hit.Line.Point - hover.Line.Point).LengthSquared < 1e-6)) return;
         hover = hit;

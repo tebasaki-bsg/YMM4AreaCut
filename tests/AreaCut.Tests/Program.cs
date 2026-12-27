@@ -30,6 +30,9 @@ static class Program
         Run("クリックで描く：ダブルクリックで閉じる", DrawerDoubleClick);
         Run("クリックで描く：256 点で自動で閉じる", DrawerAutoClose);
         Run("0.1px に丸める", Rounding);
+        Run("領域の選択：一番上の領域を選ぶ（内側・線の近く）", SelectHitTopmost);
+        Run("領域の選択：押したときの選択の変わり方", SelectPressRules);
+        Run("領域の選択：複製の数とずらし方、移動の丸め", SelectDuplicateMove);
         Run("被覆率とアンチエイリアス", CoverageAntialias);
         Run("内側を消す・くっきり", EraseInsideSharp);
         Run("外側を消す・くっきり", EraseOutsideSharp);
@@ -142,6 +145,55 @@ static class Program
     {
         Assert(EditRules.CanAddRegion(31) && !EditRules.CanAddRegion(32), "領域の上限が 32 でない");
         Assert(EditRules.CanInsertPoint(255) && !EditRules.CanInsertPoint(256), "点の上限が 256 でない");
+    }
+
+    static void SelectHitTopmost()
+    {
+        var a = new[] { new Pt(0, 0), new Pt(100, 0), new Pt(100, 100), new Pt(0, 100) };
+        var b = new[] { new Pt(50, 50), new Pt(150, 50), new Pt(150, 150), new Pt(50, 150) };
+        var regions = new IReadOnlyList<Pt>[] { a, b };
+        Assert(RegionSelection.HitRegion(regions, new Pt(25, 25), 2) == 0, "a だけの所で a が選ばれない");
+        Assert(RegionSelection.HitRegion(regions, new Pt(75, 75), 2) == 1, "重なった所で後に作った b が選ばれない");
+        Assert(RegionSelection.HitRegion(regions, new Pt(125, 125), 2) == 1, "b だけの所で b が選ばれない");
+        Assert(RegionSelection.HitRegion(regions, new Pt(200, 200), 2) == -1, "何もない所で当たった");
+        Assert(RegionSelection.HitRegion(regions, new Pt(-1.5, 25), 2) == 0, "線の外側の近く（2px 以内）で当たらない");
+        Assert(RegionSelection.HitRegion(regions, new Pt(-3, 25), 2) == -1, "線から 3px 離れて当たった");
+        // 点が 2 つしかない（閉じていない）領域は線だけで判定する
+        var line = new[] { new Pt(0, 300), new Pt(100, 300) };
+        Assert(RegionSelection.HitRegion(new IReadOnlyList<Pt>[] { line }, new Pt(50, 301), 2) == 0, "線だけの領域で線の上が当たらない");
+    }
+
+    static void SelectPressRules()
+    {
+        static string S(IReadOnlyList<int> l) => string.Join(",", l);
+        var none = Array.Empty<int>();
+        var r = RegionSelection.Press(none, 2, false);
+        Assert(S(r.Selection) == "2" && !r.CanDrag, "選んでいない領域を押したら、それだけ選び、動かさない");
+        r = RegionSelection.Press(new[] { 2 }, 2, false);
+        Assert(S(r.Selection) == "2" && r.CanDrag && !r.CollapseOnRelease, "選んでいる領域を押したら動かせる");
+        r = RegionSelection.Press(new[] { 3, 1 }, 3, false);
+        Assert(S(r.Selection) == "1,3" && r.CanDrag && r.CollapseOnRelease, "複数選んでいるうちの1つを押したら全部動かせ、離したらそれだけに");
+        r = RegionSelection.Press(new[] { 1 }, 3, true);
+        Assert(S(r.Selection) == "1,3" && !r.CanDrag, "Shift＋クリックで足せない");
+        r = RegionSelection.Press(new[] { 1, 3 }, 1, true);
+        Assert(S(r.Selection) == "3" && !r.CanDrag, "Shift＋クリックで外せない");
+        r = RegionSelection.Press(new[] { 1, 3 }, -1, false);
+        Assert(r.Selection.Count == 0, "何もない所で選択が外れない");
+        r = RegionSelection.Press(new[] { 3, 1 }, -1, true);
+        Assert(S(r.Selection) == "1,3", "Shift で何もない所を押したら選択が変わった");
+        r = RegionSelection.Press(new[] { 1 }, 2, false);
+        Assert(S(r.Selection) == "2" && !r.CanDrag, "別の領域を押したらそれだけにならない");
+    }
+
+    static void SelectDuplicateMove()
+    {
+        Assert(RegionSelection.DuplicateCount(5, 3) == 3, "余裕があるのに全部複製しない");
+        Assert(RegionSelection.DuplicateCount(30, 3) == 2, "32 個を超える分を作る");
+        Assert(RegionSelection.DuplicateCount(32, 1) == 0, "32 個あるのに複製する");
+        var d = RegionSelection.Duplicated(new Pt(10.04, -5));
+        Assert(d == new Pt(30, 15), $"複製のずらし方が違う: {d}");
+        var m = RegionSelection.Moved(new Pt(10, 10), new Pt(0, 0), new Pt(3.333, -1.26));
+        Assert(m == new Pt(13.3, 8.7), $"移動の丸めが違う: {m}");
     }
 
     static void DrawerCloseOnFirstPoint()

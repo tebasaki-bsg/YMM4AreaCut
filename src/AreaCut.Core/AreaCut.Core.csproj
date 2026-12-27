@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- .NET の版などの共通設定（build/Common.props） -->
+  <Import Project="$(MSBuildThisFileDirectory)../../build/Common.props" />
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net$(AreaCutDotNetVersion)</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>

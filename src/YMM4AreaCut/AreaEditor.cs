@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.ComponentModel;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -44,7 +45,9 @@ internal sealed class AreaCanvasEditorAttribute : PropertyEditorAttribute2
 internal readonly record struct AreaSelection(AreaRegion Region, AreaPoint Point);
 
 /// <summary>
-/// 編集の画面：編集キャンバス → 案内と「−」→ 選んだ点の領域の「有効」と、その点の X・Y。
+/// 編集の画面：編集キャンバス → 案内 → 選んだ点の領域の「有効」と、その点の X・Y。
+/// 右上のボタンは「＋」（領域を描く）・「－」・「領域の選択」・「領域の編集」・表示を初期化・画像を読み直す。
+/// 「＋」「領域の選択」「領域の編集」は、どれか1つだけがオンになる（v1.2.0）。
 /// 選択・追加・削除はここで行い、キャンバスは表示と当たり判定とドラッグを受け持つ。
 /// </summary>
 internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
@@ -58,13 +61,15 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
     IEditorInfo? editorInfo;
     AreaSelection? selection;
     RegionDrawer? drawer;
+    bool selectMode;                                   // 「領域の選択」（オフなら「領域の編集」。描いている間も覚えておく）
+    readonly List<AreaRegion> selectedRegions = new(); // 「領域の選択」で選んでいる領域
 
     readonly AreaCanvas canvas;
     readonly Grid canvasArea;
     readonly ScrollBar hBar = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Visibility = Visibility.Collapsed };
     readonly ScrollBar vBar = new() { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
     readonly StackPanel viewButtons = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 4, 0) };
-    readonly ToggleButton addButton;
+    readonly ToggleButton addButton, selectButton, editButton;
     readonly Button resetViewButton, refreshButton;
     readonly TextBlock info = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 6, 0), Opacity = 0.8, TextTrimming = TextTrimming.CharacterEllipsis };
     readonly Button removeButton;
@@ -88,17 +93,23 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
     internal AreaCutEffect? AreaEffect => effect;
     internal AreaSelection? Selection => selection;
     internal RegionDrawer? Drawer => drawer;
+    internal bool IsSelectMode => selectMode && drawer == null;
+    internal IReadOnlyList<AreaRegion> SelectedRegions => selectedRegions;
 
     public AreaEditor()
     {
         canvas = new AreaCanvas(this);
         addButton = IconToggle(Icons.Plus, "領域を追加（クリックで点を置き、最初の点のクリックかダブルクリックで閉じます）");
-        removeButton = IconButton(Icons.Minus, "選んだ点を消します（点が 3 つの領域では、領域ごと消します）");
+        removeButton = IconButton(Icons.Minus, RemovePointTip);
+        selectButton = IconToggle(Icons.Select, "領域の選択", dotted: true);
+        editButton = IconToggle(Icons.Pencil, "領域の編集");
         resetViewButton = IconButton(Icons.ResetView, "表示を初期化");
         refreshButton = IconButton(Icons.Refresh, "表示する画像を更新");
-        // 右上のボタン：「＋」を一番左に、その右に「−」（試作4 で下の欄から移した）
+        // 右上のボタン：「＋」を一番左に、その右に「−」（試作4 で下の欄から移した）、その右に「領域の選択」「領域の編集」（v1.2.0）
         viewButtons.Children.Add(addButton);
         viewButtons.Children.Add(removeButton);
+        viewButtons.Children.Add(selectButton);
+        viewButtons.Children.Add(editButton);
         viewButtons.Children.Add(resetViewButton);
         viewButtons.Children.Add(refreshButton);
 
@@ -146,10 +157,16 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         panel.Children.Add(values);
         Content = panel;
 
-        addButton.Click += (_, _) => Safe(ToggleDrawing);
-        resetViewButton.Click += (_, _) => canvas.ResetView();
-        refreshButton.Click += (_, _) => RequestImage();
-        removeButton.Click += (_, _) => Safe(DeleteSelected);
+        addButton.Click += (_, _) => Safe(StartDrawing);
+        selectButton.Click += (_, _) => Safe(() => SetMode(true));
+        editButton.Click += (_, _) => Safe(() => SetMode(false));
+        // Delete・Ctrl+D はキャンバスに割り当てる。YMM4 はキーを押したとき、フォーカスのある部品から上へ順に割り当てを探して
+        // 最初に見つかったものを実行する（CommandBindingHelperBehavior。v4.58.0.0 の IL で確認）ので、YMM4 の Delete（アイテムの削除）より先に使われる。
+        canvas.InputBindings.Add(new KeyBinding(new KeyCommand(() => Safe(DeleteSelected), () => effect != null), Key.Delete, ModifierKeys.None));
+        canvas.InputBindings.Add(new KeyBinding(new KeyCommand(() => Safe(DuplicateSelected), () => effect != null && IsSelectMode), Key.D, ModifierKeys.Control));
+        resetViewButton.Click += (_, _) => { canvas.ResetView(); canvas.KeepFocus(); };
+        refreshButton.Click += (_, _) => { RequestImage(); canvas.KeepFocus(); };
+        removeButton.Click += (_, _) => { Safe(DeleteSelected); canvas.KeepFocus(); };
         regionProps.BeginEdit += (_, _) => BeginEdit?.Invoke(this, EventArgs.Empty);
         regionProps.EndEdit += (_, _) => EndEdit?.Invoke(this, EventArgs.Empty);
         pointProps.BeginEdit += (_, _) => BeginEdit?.Invoke(this, EventArgs.Empty);
@@ -166,7 +183,10 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         UpdateUi();
     }
 
-    static Path IconPath(string data)
+    const string RemovePointTip = "選んだ点を消します（点が 3 つの領域では、領域ごと消します）";
+    const string RemoveRegionTip = "選んだ領域を消します";
+
+    static Path IconPath(string data, bool dotted = false)
     {
         var path = new Path
         {
@@ -180,6 +200,15 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
             Stretch = Stretch.None,
             SnapsToDevicePixels = false,
         };
+        if (dotted)
+        {
+            // 長さほぼ 0 の線を丸い端で描いて点に見せる（点の端は StrokeDashCap。Start・EndLineCap では丸くならず、見えなかった）。
+            // 点の間隔は 2.5px（線の太さ 1.4 の倍数で指定）にして、辺の長さ 10px をちょうど4つに分け、4つの角にも点が来るようにする
+            // （2.1×1.4≒2.95px だと割り切れず、右上の角の点が欠けて見えた）。
+            const double period = 2.5 / 1.4, dot = 0.01;
+            path.StrokeDashArray = new DoubleCollection { dot, period - dot };
+            path.StrokeDashCap = PenLineCap.Round;
+        }
         path.SetBinding(Shape.StrokeProperty, new Binding(nameof(Control.Foreground))
         {
             RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(ButtonBase), 1),
@@ -198,9 +227,9 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         Focusable = false,
     };
 
-    static ToggleButton IconToggle(string data, string tooltip, double size = 26) => new()
+    static ToggleButton IconToggle(string data, string tooltip, double size = 26, bool dotted = false) => new()
     {
-        Content = IconPath(data),
+        Content = IconPath(data, dotted),
         Width = size,
         Height = size,
         Padding = new Thickness(0),
@@ -215,6 +244,16 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         public const string Minus = "M2.5,8 L13.5,8";
         public const string ResetView = "M8,1.5 L8,14.5 M1.5,8 L14.5,8 M6,3.5 L8,1.5 L10,3.5 M6,12.5 L8,14.5 L10,12.5 M3.5,6 L1.5,8 L3.5,10 M12.5,6 L14.5,8 L12.5,10";
         public const string Refresh = "M13.5,8 A5.5,5.5 0 1 1 11.9,4.1 M11.9,1.1 L11.9,4.1 L8.9,4.1";
+        public const string Select = "M3,3 L13,3 L13,13 L3,13 Z";
+        public const string Pencil = "M3.5,12.5 L4.2,9.7 L10.7,3.2 L12.8,5.3 L6.3,11.8 Z M9.4,4.5 L11.5,6.6";
+    }
+
+    /// <summary>キーの割り当て用。CanExecute が false のときは、YMM4 の割り当てに回る。</summary>
+    sealed class KeyCommand(Action execute, Func<bool> canExecute) : ICommand
+    {
+        public event EventHandler? CanExecuteChanged { add { } remove { } }
+        public bool CanExecute(object? parameter) => canExecute();
+        public void Execute(object? parameter) => execute();
     }
 
     // ───────────── YMM4 とのやり取り ─────────────
@@ -249,6 +288,7 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         if (!ReferenceEquals(old, effect))
         {
             selection = null;
+            selectedRegions.Clear();
             drawer = null;
             canvas.DrawingChanged();
             canvas.SetImage(null, "画像を読み込んでいます…");
@@ -299,6 +339,7 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         var eff = effect;
         if (eff == null) { selection = null; return; }
         if (selection is { } sel && (!eff.Regions.Contains(sel.Region) || !sel.Region.Points.Contains(sel.Point))) selection = null;
+        selectedRegions.RemoveAll(r => !eff.Regions.Contains(r));
         if (drawer != null && eff.Regions.Count >= EditRules.MaxRegions) { drawer = null; canvas.DrawingChanged(); }
     }
 
@@ -342,13 +383,22 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
     {
         var eff = effect;
         bool has = eff != null;
+        bool selecting = IsSelectMode;
         addButton.IsChecked = drawer != null;
+        selectButton.IsChecked = selecting;
+        editButton.IsChecked = drawer == null && !selectMode;
         addButton.IsEnabled = has && (drawer != null || eff!.Regions.Count < EditRules.MaxRegions);
-        removeButton.IsEnabled = has && (selection != null || drawer != null);
-        var sel = drawer == null ? selection : null;
-        if (!ReferenceEquals(regionProps.Target, sel?.Region)) regionProps.Target = sel?.Region;
+        selectButton.IsEnabled = has;
+        editButton.IsEnabled = has;
+        removeButton.IsEnabled = has && (drawer != null || (selecting ? selectedRegions.Count > 0 : selection != null));
+        removeButton.ToolTip = selecting ? RemoveRegionTip : RemovePointTip;
+        // 値の欄：「領域の編集」では選んだ点の領域と点、「領域の選択」では1つだけ選んだときにその領域の「有効」
+        var sel = drawer == null && !selectMode ? selection : null;
+        AreaRegion? region = sel?.Region ?? (selecting && selectedRegions.Count == 1 ? selectedRegions[0] : null);
+        if (!ReferenceEquals(regionProps.Target, region)) regionProps.Target = region;
         if (!ReferenceEquals(pointProps.Target, sel?.Point)) pointProps.Target = sel?.Point;
-        valuePanel.Visibility = sel != null ? Visibility.Visible : Visibility.Collapsed;
+        valuePanel.Visibility = region != null ? Visibility.Visible : Visibility.Collapsed;
+        pointHeader.Visibility = pointProps.Visibility = sel != null ? Visibility.Visible : Visibility.Collapsed;
         if (sel is { } s) pointHeader.Text = $"点 {s.Region.Points.IndexOf(s.Point) + 1}";
         UpdateInfo();
         canvas.Refresh();
@@ -364,6 +414,15 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
             return;
         }
         int n = eff.Regions.Count;
+        if (selectMode)
+        {
+            if (n == 0) info.Text = "領域はありません（右上の「＋」で追加）";
+            else if (selectedRegions.Count == 0) info.Text = $"領域 {n} 個（クリックで選択、Shift＋クリックで追加）";
+            else if (selectedRegions.Count == 1)
+                info.Text = $"領域 {eff.Regions.IndexOf(selectedRegions[0]) + 1} / {n} を選択中{(selectedRegions[0].IsEnabled ? "" : "（無効）")}";
+            else info.Text = $"{selectedRegions.Count} 個の領域を選択中（全部で {n} 個）";
+            return;
+        }
         if (selection is not { } sel || !eff.Regions.Contains(sel.Region))
         {
             info.Text = n == 0 ? "領域はありません（右上の「＋」で追加）" : $"領域 {n} 個（点をクリックで選択）";
@@ -421,17 +480,74 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         else prop.SetValue(typeof(AreaCutEffect).GetProperty(nameof(AreaCutEffect.Regions))!, value);
     }
 
-    /// <summary>「＋」：領域を描く状態に入る（もう一度押すとやめる）。</summary>
-    void ToggleDrawing()
+    /// <summary>「＋」：領域を描く状態に入る（オンのときに押してもそのまま。やめるのは右クリック・Esc か、ほかのボタン）。</summary>
+    void StartDrawing()
     {
         var eff = effect;
-        if (eff == null) return;
-        if (drawer != null) { CancelDrawing(); return; }
-        if (!EditRules.CanAddRegion(eff.Regions.Count)) return;
+        canvas.KeepFocus();
+        if (eff == null || drawer != null || !EditRules.CanAddRegion(eff.Regions.Count)) { UpdateUi(); return; }
         drawer = new RegionDrawer();
         selection = null;
+        selectedRegions.Clear();
         canvas.DrawingChanged();
-        canvas.Focus();
+        UpdateUi();
+    }
+
+    /// <summary>「領域の選択」（true）・「領域の編集」（false）に切り替える。描いている途中なら描くのをやめる。</summary>
+    void SetMode(bool select)
+    {
+        canvas.KeepFocus();
+        if (drawer != null) { drawer = null; canvas.DrawingChanged(); }
+        if (select != selectMode)
+        {
+            selectMode = select;
+            if (select)
+            {
+                // 選んでいた点の領域を、そのまま選んだ状態にする
+                selectedRegions.Clear();
+                if (selection is { } sel && effect != null && effect.Regions.Contains(sel.Region)) selectedRegions.Add(sel.Region);
+                selection = null;
+            }
+            else selectedRegions.Clear();
+            canvas.DrawingChanged();
+        }
+        UpdateUi();
+    }
+
+    /// <summary>「領域の選択」で選ぶ領域を変える（キャンバスから）。</summary>
+    internal void SetSelectedRegions(IEnumerable<AreaRegion> regions)
+    {
+        selectedRegions.Clear();
+        selectedRegions.AddRange(regions);
+        UpdateUi();
+    }
+
+    /// <summary>「領域の選択」の Delete・「－」：選んでいる領域を消す（Ctrl+Z の1回分）。</summary>
+    void DeleteSelectedRegions()
+    {
+        var eff = effect;
+        if (eff == null || selectedRegions.Count == 0) return;
+        var remove = selectedRegions.ToHashSet();
+        Commit(() => SetRegions(eff.Regions.RemoveAll(remove.Contains)));
+        selectedRegions.Clear();
+        Rewatch();
+        ValidateSelection();
+        UpdateUi();
+    }
+
+    /// <summary>「領域の選択」の Ctrl+D：選んでいる領域を右下へ 20px ずらして複製し、複製したものを選ぶ（32 個を超える分は作らない）。</summary>
+    void DuplicateSelected()
+    {
+        var eff = effect;
+        if (eff == null || !IsSelectMode || selectedRegions.Count == 0) return;
+        int n = RegionSelection.DuplicateCount(eff.Regions.Count, selectedRegions.Count);
+        if (n <= 0) return;
+        var copies = eff.Regions.Where(selectedRegions.Contains).Take(n)
+            .Select(r => AreaRegion.Create(r.ToCore().Select(RegionSelection.Duplicated), r.IsEnabled)).ToList();
+        Commit(() => SetRegions(eff.Regions.AddRange(copies)));
+        selectedRegions.Clear();
+        selectedRegions.AddRange(copies);
+        Rewatch();
         UpdateUi();
     }
 
@@ -469,7 +585,8 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         if (eff == null || pts == null || !EditRules.CanAddRegion(eff.Regions.Count)) { UpdateUi(); return; }
         var region = AreaRegion.Create(pts);
         Commit(() => SetRegions(eff.Regions.Add(region)));
-        selection = new AreaSelection(region, region.Points[^1]); // 最後に置いた点を選ぶ
+        if (selectMode) { selectedRegions.Clear(); selectedRegions.Add(region); } // 「領域の選択」から描いたら、その領域を選ぶ
+        else selection = new AreaSelection(region, region.Points[^1]); // 最後に置いた点を選ぶ
         Rewatch();
         UpdateUi();
     }
@@ -511,12 +628,16 @@ internal sealed class AreaEditor : UserControl, IPropertyEditorControl2
         UpdateUi();
     }
 
-    /// <summary>「−」：点を消す。点が 3 つの領域では領域ごと消す（仕様書 7.2）。描いている途中なら描くのをやめる。</summary>
+    /// <summary>
+    /// 「−」・Delete：点を消す。点が 3 つの領域では領域ごと消す（仕様書 7.2）。描いている途中なら描くのをやめる。
+    /// 「領域の選択」では、選んでいる領域を消す。
+    /// </summary>
     internal void DeleteSelected()
     {
         var eff = effect;
         if (eff == null) return;
         if (drawer != null) { CancelDrawing(); return; }
+        if (selectMode) { DeleteSelectedRegions(); return; }
         if (selection is not { } sel || !eff.Regions.Contains(sel.Region)) return;
         switch (EditRules.OnMinus(sel.Region.Points.Count))
         {
